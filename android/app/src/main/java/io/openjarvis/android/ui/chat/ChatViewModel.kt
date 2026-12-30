@@ -4,23 +4,33 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.openjarvis.android.data.api.SseEvent
+import io.openjarvis.android.data.local.ConversationSummary
+import io.openjarvis.android.data.local.ConversationTitleGenerator
 import io.openjarvis.android.data.model.ChatRequestMessage
 import io.openjarvis.android.data.model.ChatUiMessage
 import io.openjarvis.android.data.model.ConnectionStatus
 import io.openjarvis.android.data.model.ModelObject
 import io.openjarvis.android.data.model.VoiceEngineMode
+import io.openjarvis.android.data.repository.ChatHistoryRepository
 import io.openjarvis.android.data.repository.OpenJarvisRepository
 import io.openjarvis.android.voice.AudioRecorder
 import io.openjarvis.android.voice.TtsManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class ChatUiState(
+    val activeConversationId: String? = null,
+    val activeConversationTitle: String = ConversationTitleGenerator.DEFAULT_TITLE,
     val messages: List<ChatUiMessage> = emptyList(),
     val inputText: String = "",
     val isStreaming: Boolean = false,
@@ -28,16 +38,21 @@ data class ChatUiState(
     val isTranscribing: Boolean = false,
     val errorMessage: String? = null,
     val showModelSheet: Boolean = false,
+    val showHistorySheet: Boolean = false,
     val isRefreshingModels: Boolean = false,
 )
 
 class ChatViewModel(
     private val repository: OpenJarvisRepository,
+    private val historyRepository: ChatHistoryRepository,
     val ttsManager: TtsManager,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    val conversations: StateFlow<List<ConversationSummary>> = historyRepository.conversations
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val connectionStatus: StateFlow<ConnectionStatus> = repository.connectionStatus
     val models: StateFlow<List<ModelObject>> = repository.models
@@ -51,7 +66,30 @@ class ChatViewModel(
 
     init {
         viewModelScope.launch {
+            restoreLatestConversation()
+        }
+        viewModelScope.launch {
             repository.checkConnection()
+        }
+    }
+
+    private suspend fun restoreLatestConversation() {
+        val latest = historyRepository.getLatestConversation() ?: return
+        val messages = historyRepository.getMessages(latest.id)
+        _uiState.update { state ->
+            // Do not clobber a conversation the user already started while restoring
+            if (state.activeConversationId != null || state.messages.isNotEmpty()) {
+                state
+            } else {
+                state.copy(
+                    activeConversationId = latest.id,
+                    activeConversationTitle = latest.title,
+                    messages = messages,
+                )
+            }
+        }
+        if (latest.model.isNotBlank() && repository.selectedModel.value.isBlank()) {
+            repository.selectModel(latest.model)
         }
     }
 
@@ -84,6 +122,95 @@ class ChatViewModel(
         _uiState.update { it.copy(showModelSheet = false) }
     }
 
+    fun openHistorySheet() {
+        _uiState.update { it.copy(showHistorySheet = true) }
+    }
+
+    fun closeHistorySheet() {
+        _uiState.update { it.copy(showHistorySheet = false) }
+    }
+
+    fun newConversation() {
+        stopStreaming()
+        ttsManager.stop()
+        _uiState.update {
+            it.copy(
+                activeConversationId = null,
+                activeConversationTitle = ConversationTitleGenerator.DEFAULT_TITLE,
+                messages = emptyList(),
+                inputText = "",
+                errorMessage = null,
+                showHistorySheet = false,
+            )
+        }
+    }
+
+    fun openConversation(conversationId: String) {
+        stopStreaming()
+        ttsManager.stop()
+        viewModelScope.launch {
+            val conversation = historyRepository.getConversation(conversationId) ?: return@launch
+            val messages = historyRepository.getMessages(conversationId)
+            _uiState.update {
+                it.copy(
+                    activeConversationId = conversation.id,
+                    activeConversationTitle = conversation.title,
+                    messages = messages,
+                    errorMessage = null,
+                    showHistorySheet = false,
+                )
+            }
+            if (conversation.model.isNotBlank()) {
+                repository.selectModel(conversation.model)
+            }
+        }
+    }
+
+    fun renameConversation(conversationId: String, newTitle: String) {
+        val cleaned = newTitle.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            historyRepository.renameConversation(conversationId, cleaned)
+            if (_uiState.value.activeConversationId == conversationId) {
+                _uiState.update { it.copy(activeConversationTitle = cleaned) }
+            }
+        }
+    }
+
+    fun deleteConversation(conversationId: String) {
+        viewModelScope.launch {
+            val wasActive = _uiState.value.activeConversationId == conversationId
+            if (wasActive) {
+                stopStreaming()
+                ttsManager.stop()
+            }
+            historyRepository.deleteConversation(conversationId)
+            if (wasActive) {
+                val next = historyRepository.getLatestConversation()
+                if (next != null) {
+                    val msgs = historyRepository.getMessages(next.id)
+                    _uiState.update {
+                        it.copy(
+                            activeConversationId = next.id,
+                            activeConversationTitle = next.title,
+                            messages = msgs,
+                            errorMessage = null,
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            activeConversationId = null,
+                            activeConversationTitle = ConversationTitleGenerator.DEFAULT_TITLE,
+                            messages = emptyList(),
+                            errorMessage = null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun refreshModels() {
         if (_uiState.value.isRefreshingModels) return
         viewModelScope.launch {
@@ -113,7 +240,19 @@ class ChatViewModel(
     fun clearConversation() {
         stopStreaming()
         ttsManager.stop()
-        _uiState.update { it.copy(messages = emptyList(), errorMessage = null) }
+        val activeId = _uiState.value.activeConversationId
+        _uiState.update {
+            it.copy(
+                messages = emptyList(),
+                activeConversationTitle = ConversationTitleGenerator.DEFAULT_TITLE,
+                errorMessage = null,
+            )
+        }
+        if (activeId != null) {
+            viewModelScope.launch {
+                historyRepository.clearMessages(activeId)
+            }
+        }
     }
 
     fun sendMessage(overrideText: String? = null) {
@@ -131,16 +270,19 @@ class ChatViewModel(
             return
         }
 
+        val now = System.currentTimeMillis()
         val userMsg = ChatUiMessage(
             id = UUID.randomUUID().toString(),
             role = "user",
             content = text,
+            timestampMs = now,
         )
         val assistantId = UUID.randomUUID().toString()
         val assistantPlaceholder = ChatUiMessage(
             id = assistantId,
             role = "assistant",
             content = "",
+            timestampMs = now + 1L,
             isStreaming = true,
             model = model,
         )
@@ -149,8 +291,18 @@ class ChatViewModel(
             .filter { !it.isError && it.content.isNotBlank() }
             .map { ChatRequestMessage(role = it.role, content = it.content) }
 
+        val existingConvId = _uiState.value.activeConversationId
+        val nextTitle = if (_uiState.value.messages.isEmpty() ||
+            _uiState.value.activeConversationTitle == ConversationTitleGenerator.DEFAULT_TITLE
+        ) {
+            ConversationTitleGenerator.fromMessage(text)
+        } else {
+            _uiState.value.activeConversationTitle
+        }
+
         _uiState.update {
             it.copy(
+                activeConversationTitle = nextTitle,
                 messages = it.messages + userMsg + assistantPlaceholder,
                 inputText = if (overrideText == null) "" else it.inputText,
                 isStreaming = true,
@@ -164,8 +316,17 @@ class ChatViewModel(
             val contentBuffer = StringBuilder()
             var detectedEngine: String? = null
             var detectedTier: String? = null
+            var convId: String? = existingConvId
 
             try {
+                convId = historyRepository.ensureConversationAndSaveUserMessage(
+                    existingConversationId = existingConvId,
+                    firstPrompt = text,
+                    model = model,
+                    userMessage = userMsg,
+                )
+                _uiState.update { it.copy(activeConversationId = convId) }
+
                 repository.streamChat(model = model, messages = history).collect { event ->
                     when (event) {
                         is SseEvent.Chunk -> {
@@ -195,40 +356,52 @@ class ChatViewModel(
                 }
                 val latency = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
                 val finalContent = contentBuffer.toString()
-                updateAssistantMessage(assistantId) { msg ->
-                    msg.copy(
-                        content = finalContent.ifBlank { "(Empty response)" },
-                        isStreaming = false,
-                        latencyMs = latency,
-                        engine = detectedEngine ?: msg.engine,
-                        complexityTier = detectedTier ?: msg.complexityTier,
-                    )
+                val finalMsg = assistantPlaceholder.copy(
+                    content = finalContent.ifBlank { "(Empty response)" },
+                    isStreaming = false,
+                    latencyMs = latency,
+                    engine = detectedEngine,
+                    complexityTier = detectedTier,
+                )
+                updateAssistantMessage(assistantId) { finalMsg }
+                convId?.let { id ->
+                    historyRepository.saveMessage(id, finalMsg, model = model)
                 }
                 if (repository.currentSettings.value.autoSpeakResponses && finalContent.isNotBlank()) {
                     speakMessage(assistantId, finalContent)
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 val latency = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-                updateAssistantMessage(assistantId) { msg ->
-                    msg.copy(
-                        content = contentBuffer.toString().ifBlank { "(Cancelled)" },
-                        isStreaming = false,
-                        latencyMs = latency,
-                    )
+                val cancelledMsg = assistantPlaceholder.copy(
+                    content = contentBuffer.toString().ifBlank { "(Cancelled)" },
+                    isStreaming = false,
+                    latencyMs = latency,
+                    engine = detectedEngine,
+                    complexityTier = detectedTier,
+                )
+                updateAssistantMessage(assistantId) { cancelledMsg }
+                convId?.let { id ->
+                    withContext(NonCancellable) {
+                        runCatching { historyRepository.saveMessage(id, cancelledMsg, model = model) }
+                    }
                 }
                 throw e
             } catch (e: Exception) {
                 val errText = e.message ?: "Request failed"
-                updateAssistantMessage(assistantId) { msg ->
-                    msg.copy(
-                        content = if (contentBuffer.isNotEmpty()) {
-                            "${contentBuffer}\n\n[Error: $errText]"
-                        } else {
-                            errText
-                        },
-                        isStreaming = false,
-                        isError = true,
-                    )
+                val errorMsg = assistantPlaceholder.copy(
+                    content = if (contentBuffer.isNotEmpty()) {
+                        "${contentBuffer}\n\n[Error: $errText]"
+                    } else {
+                        errText
+                    },
+                    isStreaming = false,
+                    isError = true,
+                    engine = detectedEngine,
+                    complexityTier = detectedTier,
+                )
+                updateAssistantMessage(assistantId) { errorMsg }
+                convId?.let { id ->
+                    runCatching { historyRepository.saveMessage(id, errorMsg, model = model) }
                 }
                 _uiState.update { it.copy(errorMessage = errText) }
             } finally {
@@ -351,10 +524,11 @@ class ChatViewModel(
 
     class Factory(
         private val repository: OpenJarvisRepository,
+        private val historyRepository: ChatHistoryRepository,
         private val ttsManager: TtsManager,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ChatViewModel(repository, ttsManager) as T
+            ChatViewModel(repository, historyRepository, ttsManager) as T
     }
 }

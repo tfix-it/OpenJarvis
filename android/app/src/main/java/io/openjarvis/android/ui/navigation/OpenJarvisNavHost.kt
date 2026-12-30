@@ -56,7 +56,11 @@ fun OpenJarvisNavHost(container: AppContainer) {
 
     // Shared ViewModels across tab switches so streaming chat & loaded telemetry stay warm
     val chatViewModel: ChatViewModel = viewModel(
-        factory = ChatViewModel.Factory(container.repository, container.ttsManager),
+        factory = ChatViewModel.Factory(
+            repository = container.repository,
+            historyRepository = container.chatHistoryRepository,
+            ttsManager = container.ttsManager,
+        ),
     )
     val operatorsViewModel: OperatorsViewModel = viewModel(
         factory = OperatorsViewModel.Factory(container.repository),

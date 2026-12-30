@@ -35,9 +35,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
@@ -103,6 +105,7 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val connection by viewModel.connectionStatus.collectAsStateWithLifecycle()
     val models by viewModel.models.collectAsStateWithLifecycle()
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
@@ -177,6 +180,8 @@ fun ChatScreen(
             connection = connection,
             autoSpeak = settings.autoSpeakResponses,
             hasMessages = uiState.messages.isNotEmpty(),
+            onOpenHistory = viewModel::openHistorySheet,
+            onNewChat = viewModel::newConversation,
             onSelectModel = viewModel::openModelSheet,
             onToggleAutoSpeak = viewModel::toggleAutoSpeak,
             onClearChat = viewModel::clearConversation,
@@ -300,6 +305,25 @@ fun ChatScreen(
             )
         }
     }
+
+    if (uiState.showHistorySheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = viewModel::closeHistorySheet,
+            sheetState = sheetState,
+            containerColor = JarvisColors.Surface,
+            contentColor = JarvisColors.TextPrimary,
+        ) {
+            ConversationHistorySheetContent(
+                conversations = conversations,
+                activeConversationId = uiState.activeConversationId,
+                onNewChat = viewModel::newConversation,
+                onSelectConversation = viewModel::openConversation,
+                onRenameConversation = viewModel::renameConversation,
+                onDeleteConversation = viewModel::deleteConversation,
+            )
+        }
+    }
 }
 
 @Composable
@@ -308,6 +332,8 @@ private fun ChatTopBar(
     connection: ConnectionStatus,
     autoSpeak: Boolean,
     hasMessages: Boolean,
+    onOpenHistory: () -> Unit,
+    onNewChat: () -> Unit,
     onSelectModel: () -> Unit,
     onToggleAutoSpeak: () -> Unit,
     onClearChat: () -> Unit,
@@ -317,15 +343,26 @@ private fun ChatTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            IconButton(
+                onClick = onOpenHistory,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = "Conversations",
+                    tint = JarvisColors.TextPrimary,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
             Image(
                 painter = painterResource(R.drawable.openjarvis_logo),
                 contentDescription = "OpenJarvis",
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(24.dp)
                     .clip(CircleShape),
             )
             Surface(
@@ -338,12 +375,12 @@ private fun ChatTopBar(
                 shape = RoundedCornerShape(10.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = selectedModel.ifBlank { "Select model" },
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -352,14 +389,25 @@ private fun ChatTopBar(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = "Switch model",
                         tint = JarvisColors.TextMuted,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
             ConnectionPill(status = connection, onClick = onConnectionClick)
             IconButton(
+                onClick = onNewChat,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddComment,
+                    contentDescription = "New chat",
+                    tint = JarvisColors.Accent,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            IconButton(
                 onClick = onToggleAutoSpeak,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(32.dp),
             ) {
                 Icon(
                     imageVector = if (autoSpeak) {
@@ -369,19 +417,19 @@ private fun ChatTopBar(
                     },
                     contentDescription = if (autoSpeak) "Disable auto-speak" else "Enable auto-speak",
                     tint = if (autoSpeak) JarvisColors.Accent else JarvisColors.TextMuted,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
             if (hasMessages) {
                 IconButton(
                     onClick = onClearChat,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Clear conversation",
                         tint = JarvisColors.TextMuted,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }

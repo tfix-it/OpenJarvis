@@ -4,7 +4,7 @@ Native Android companion app for [OpenJarvis](https://github.com/open-jarvis/Ope
 
 ## Features
 
-- **Streaming Chat** — Connects to `POST /v1/chat/completions` with real-time SSE token streaming, stop/cancel, copy, complexity/engine/latency chips, and a model picker modal backed by `GET /v1/models`.
+- **Streaming Chat & Persistent History** — Connects to `POST /v1/chat/completions` with real-time SSE token streaming, stop/cancel, copy, complexity/engine/latency chips, a model picker modal backed by `GET /v1/models`, and local Room multi-conversation persistence (auto-titled threads, switch, new chat, rename, and delete).
 - **Operators & Tasks** — Lists managed agents (`GET /v1/managed-agents`), filters by status, shows tasks/findings/memory summaries, and triggers **Run / Pause / Resume** actions. Falls back to `GET /v1/agents` when the agent manager is not mounted.
 - **Telemetry & Traces** — Displays session stats (`/v1/telemetry/stats`), energy metrics (`/v1/telemetry/energy`), cloud savings comparisons (`/v1/savings`), telemetry reset, and recent traces (`/v1/traces`) with a step-by-step trace detail screen.
 - **Voice Input & TTS** — Supports both server-side speech (`/v1/speech/transcribe`, `/v1/speech/synthesize`) and on-device Android `SpeechRecognizer` / `TextToSpeech` with **Auto**, **On-device**, and **Server** engine modes, per-message read-aloud, auto-speak toggle, and adjustable speed.
