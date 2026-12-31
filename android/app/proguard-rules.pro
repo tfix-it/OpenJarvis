@@ -11,3 +11,9 @@
 -keepclassmembers class io.openjarvis.android.data.model.** {
     *** Companion;
 }
+-keep,includedescriptorclasses class io.openjarvis.android.data.api.**$$serializer { *; }
+-keepclassmembers class io.openjarvis.android.data.api.** {
+    *** Companion;
+}
+-dontwarn okhttp3.**
+-dontwarn okio.**
