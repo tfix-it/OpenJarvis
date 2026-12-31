@@ -1,5 +1,7 @@
 package io.openjarvis.android.data.repository
 
+import io.openjarvis.android.data.api.AgentEventsSocketClient
+import io.openjarvis.android.data.api.AgentSocketSignal
 import io.openjarvis.android.data.api.ApiException
 import io.openjarvis.android.data.api.OpenJarvisApiClient
 import io.openjarvis.android.data.api.SseEvent
@@ -63,6 +65,14 @@ class OpenJarvisRepository(
         baseUrlProvider = { _currentSettings.value.serverUrl },
         apiKeyProvider = { _currentSettings.value.apiKey },
     )
+
+    val agentEventsClient = AgentEventsSocketClient(
+        baseUrlProvider = { _currentSettings.value.serverUrl },
+        apiKeyProvider = { _currentSettings.value.apiKey },
+    )
+
+    fun observeAgentEvents(agentId: String? = null): Flow<AgentSocketSignal> =
+        agentEventsClient.observe(agentId)
 
     suspend fun ensureInitialized() {
         initMutex.withLock {
