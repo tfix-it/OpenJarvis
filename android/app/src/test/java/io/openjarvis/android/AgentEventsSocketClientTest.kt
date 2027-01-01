@@ -129,20 +129,28 @@ class AgentEventsSocketClientTest {
     @Test
     fun receivesLiveWebSocketEventWithBearerAuth() = runTest {
         val server = MockWebServer()
+        var serverSocket: WebSocket? = null
         server.enqueue(
             MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    serverSocket = webSocket
                     webSocket.send(
                         """{"type":"agent_tick_start","timestamp":1735624800.0,"data":{"agent_id":"a1"}}""",
                     )
                 }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, reason)
+                }
             }),
         )
         server.start()
+        val okHttp = AgentEventsSocketClient.defaultWebSocketClient()
         try {
             val client = AgentEventsSocketClient(
                 baseUrlProvider = { server.url("/").toString() },
                 apiKeyProvider = { "oj_sk_ws_test" },
+                httpClient = okHttp,
             )
             val signals = client.observe(agentId = "a1").take(3).toList()
             assertEquals(LiveEventsConnection.Connecting, (signals[0] as AgentSocketSignal.StateChanged).state)
@@ -155,6 +163,9 @@ class AgentEventsSocketClientTest {
             assertEquals("/v1/agents/events?agent_id=a1", request.path)
             assertEquals("Bearer oj_sk_ws_test", request.getHeader("Authorization"))
         } finally {
+            serverSocket?.close(1000, "test complete")
+            okHttp.dispatcher.executorService.shutdown()
+            okHttp.connectionPool.evictAll()
             server.shutdown()
         }
     }
